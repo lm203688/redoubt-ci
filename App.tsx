@@ -30,6 +30,7 @@ import { getRandomBytes } from 'expo-crypto';
 import FeedbackModal from './src/FeedbackModal';
 import { useDuo } from './src/duo';
 import AiAssist from './src/aiAssist';
+import { reviewOnOpen, reviewOnValue } from './src/review';
 
 /**
  * Hermes 没有 globalThis.crypto.getRandomValues（也没有 subtle），
@@ -90,6 +91,11 @@ function AppScreens() {
   const [revealSecrets, setRevealSecrets] = useState(false);
   const [busy, setBusy] = useState(false);
   const [showFeedback, setShowFeedback] = useState(false);
+
+  // Rating prompt: one open per launch; the native side decides whether asking is fair.
+  useEffect(() => {
+    reviewOnOpen();
+  }, []);
 
   const refreshBoxes = useCallback(async () => {
     setBoxes(await listBoxes());
@@ -203,8 +209,10 @@ function AppScreens() {
     const { blob, meta: m } = await sealBox(next, activeName, pw);
     await saveBox(activeId, activeName, m, blob);
     setItems(next);
+    // Only a genuinely new entry counts as real use; editing an existing one does not.
+    if (next.length > items.length) reviewOnValue();
     await refreshBoxes();
-  }, [activeId, activeName, refreshBoxes]);
+  }, [activeId, activeName, refreshBoxes, items.length]);
 
   const openEditor = useCallback((item: VaultItem) => {
     setRevealSecrets(false); // 每次打开编辑器默认遮掩敏感字段
