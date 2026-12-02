@@ -1,4 +1,3 @@
-@'
 Pod::Spec.new do |s|
   s.name           = 'ReviewPrompt'
   s.version        = '1.0.0'
@@ -12,4 +11,3 @@ Pod::Spec.new do |s|
   s.source_files   = '**/*.{h,m,mm,swift}'
   s.dependency 'ExpoModulesCore'
 end
-'@ | Set-Content -LiteralPath $dst -Encoding UTF8
