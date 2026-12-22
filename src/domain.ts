@@ -28,7 +28,7 @@ export const IV_BYTES = 12; // AES-GCM 标准 96-bit nonce
 export const KEY_BITS = 256;
 export const MAX_BACKUP_BYTES = 20 * 1024 * 1024; // 备份文件上限 20MB，防超大导入卡死/OOM
 
-export type VaultKind = 'login' | 'note' | 'card' | 'file' | 'recovery' | 'identity';
+export type VaultKind = 'login' | 'note' | 'card' | 'file' | 'recovery' | 'identity' | 'renewal';
 
 export interface VaultItem {
   id: string;
@@ -309,7 +309,7 @@ export function searchItems(items: VaultItem[], query: string): VaultItem[] {
 }
 
 export function groupByKind(items: VaultItem[]): Record<VaultKind, number> {
-  const out: Record<VaultKind, number> = { login: 0, note: 0, card: 0, file: 0, recovery: 0, identity: 0 };
+  const out: Record<VaultKind, number> = { login: 0, note: 0, card: 0, file: 0, recovery: 0, identity: 0, renewal: 0 };
   for (const it of items) out[it.kind] = (out[it.kind] ?? 0) + 1;
   return out;
 }

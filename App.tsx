@@ -31,6 +31,11 @@ import FeedbackModal from './src/FeedbackModal';
 import { useDuo } from './src/duo';
 import AiAssist from './src/aiAssist';
 import { reviewOnOpen, reviewOnValue } from './src/review';
+import {
+  defaultRenewalFields, listRenewals, renewalLine, renewalSummary, viewRenewal,
+  todayYMD, RENEWAL_WARN_DAYS,
+  type RenewalStatus, type RenewalView,
+} from './src/renewals';
 
 /**
  * Hermes 没有 globalThis.crypto.getRandomValues（也没有 subtle），
@@ -42,6 +47,7 @@ const KINDS: { key: VaultKind; label: string }[] = [
   { key: 'login', label: 'Login' }, { key: 'note', label: 'Secure note' },
   { key: 'card', label: 'Card' }, { key: 'recovery', label: 'Recovery phrase' },
   { key: 'identity', label: 'Identity' }, { key: 'file', label: 'File / photo' },
+  { key: 'renewal', label: 'Renewal' },
 ];
 const C = {
   bg: '#0B1020', surface: '#151B2E', surface2: '#1E2740', border: '#2A3555',
@@ -49,7 +55,18 @@ const C = {
   ok: '#39D9A0', warn: '#F5B942',
 };
 
+/** Renewals 状态 → 颜色 / 标签。集中在这里定义，避免列表、编辑器两处配色漂移。 */
+const RENEWAL_TONE: Record<RenewalStatus, string> = {
+  active: C.ok, expiring: C.warn, expired: C.danger, invalid: C.muted,
+};
+const RENEWAL_LABEL: Record<RenewalStatus, string> = {
+  active: 'ACTIVE', expiring: 'DUE SOON', expired: 'EXPIRED', invalid: 'INCOMPLETE',
+};
+
 type Screen = 'vaults' | 'unlock' | 'list' | 'editor' | 'privacy';
+
+/** 解锁后的两个 tab：加密条目 / 续约到期（SureKeep 的保固链并进 Redoubt 后新增） */
+type ListTab = 'items' | 'renewals';
 
 /** domain 层异常文案是中文（内部日志用），App UI 全英文 → 统一在这里翻译，避免弹窗冒中文。 */
 const ERROR_TEXT: Record<string, string> = {
@@ -91,6 +108,11 @@ function AppScreens() {
   const [revealSecrets, setRevealSecrets] = useState(false);
   const [busy, setBusy] = useState(false);
   const [showFeedback, setShowFeedback] = useState(false);
+  const [listTab, setListTab] = useState<ListTab>('items');
+  /** "今天"只在渲染时取一次；每次重渲染不重新读时钟，避免列表在同一次浏览里跳日。 */
+  const today = useMemo(() => todayYMD(), []);
+  const renewals = useMemo(() => listRenewals(items, today), [items, today]);
+  const renewalStats = useMemo(() => renewalSummary(renewals), [renewals]);
 
   // Rating prompt: one open per launch; the native side decides whether asking is fair.
   useEffect(() => {
@@ -105,6 +127,7 @@ function AppScreens() {
   const lock = useCallback(() => {
     setUnlockedAt(0);
     setItems([]); setQuery(''); setEditor(null); setRevealSecrets(false);
+    setListTab('items');
     setScreen('vaults');
   }, []);
 
@@ -219,6 +242,11 @@ function AppScreens() {
     setEditor(item);
     setScreen('editor'); // 编辑器 Modal 依赖 screen === 'editor'，漏这一步会点了没反应
   }, []);
+
+  /** 新建 renewal：直接把 purchaseDate/时长预填好，用户只需要改日期和月数。 */
+  const addRenewal = useCallback(() => {
+    openEditor({ ...newItem('renewal', ''), fields: defaultRenewalFields() });
+  }, [openEditor]);
 
   /** 关闭编辑器：清空草稿并把屏幕切回列表页（否则 screen 停在 'editor' 会白屏）。 */
   const closeEditor = useCallback(() => {
@@ -390,19 +418,55 @@ function AppScreens() {
             <Text style={S.h1}>{activeName}</Text>
             <Pressable onPress={() => setScreen('privacy')}><Text style={S.link}>Info</Text></Pressable>
           </View>
-          <View style={S.searchBox}><TextInput style={S.search} placeholder="Search (on device)" placeholderTextColor={C.muted} value={query} onChangeText={setQuery} /></View>
-          <Text style={S.stats}>{items.length} item{items.length === 1 ? '' : 's'} · {Object.entries(counts).filter(([, n]) => n).map(([k, n]) => `${KINDS.find((x) => x.key === k)?.label ?? k} ${n}`).join(' · ')}</Text>
-          <FlatList
-            data={shown} keyExtractor={(i) => i.id}
-            renderItem={({ item }) => (
-              <Pressable style={S.card} onPress={() => openEditor({ ...item })} onLongPress={() => delItem(item)}>
-                <View style={S.row}><Text style={KINDS.find((k) => k.key === item.kind)?.label ? S.tag : S.cardTitle}>{KINDS.find((k) => k.key === item.kind)?.label}</Text><Text style={S.cardTitle}>{item.title}</Text></View>
-                <Text style={S.cardSub}>{Object.keys(item.fields).length} field{Object.keys(item.fields).length === 1 ? '' : 's'} · updated {item.updatedAt.slice(0, 10)}</Text>
-              </Pressable>
-            )}
-            ListEmptyComponent={<Text style={S.empty}>{query ? 'No match.' : 'Nothing here yet. Tap + to add.'}</Text>}
-          />
-          <View style={[S.row, { marginTop: 4, paddingBottom: 10 }]}><Btn label="+ Add" onPress={() => openEditor(newItem('login', ''))} primary /><Btn label="Back up" onPress={exportBackup} /><Btn label="Restore" onPress={importBackup} /></View>
+          <View style={S.tabs}>
+            <Pressable style={[S.tab, listTab === 'items' && S.tabOn]} onPress={() => setListTab('items')}>
+              <Text style={[S.tabText, listTab === 'items' && S.tabTextOn]}>Items {items.length}</Text>
+            </Pressable>
+            <Pressable style={[S.tab, listTab === 'renewals' && S.tabOn]} onPress={() => setListTab('renewals')}>
+              <Text style={[S.tabText, listTab === 'renewals' && S.tabTextOn]}>Renewals {renewals.length}</Text>
+            </Pressable>
+          </View>
+          {listTab === 'items' ? (
+            <>
+              <View style={S.searchBox}><TextInput style={S.search} placeholder="Search (on device)" placeholderTextColor={C.muted} value={query} onChangeText={setQuery} /></View>
+              <Text style={S.stats}>{items.length} item{items.length === 1 ? '' : 's'} · {Object.entries(counts).filter(([, n]) => n).map(([k, n]) => `${KINDS.find((x) => x.key === k)?.label ?? k} ${n}`).join(' · ')}</Text>
+              <FlatList
+                data={shown} keyExtractor={(i) => i.id}
+                renderItem={({ item }) => (
+                  <Pressable style={S.card} onPress={() => openEditor({ ...item })} onLongPress={() => delItem(item)}>
+                    <View style={S.row}><Text style={KINDS.find((k) => k.key === item.kind)?.label ? S.tag : S.cardTitle}>{KINDS.find((k) => k.key === item.kind)?.label}</Text><Text style={S.cardTitle}>{item.title}</Text></View>
+                    <Text style={S.cardSub}>{Object.keys(item.fields).length} field{Object.keys(item.fields).length === 1 ? '' : 's'} · updated {item.updatedAt.slice(0, 10)}</Text>
+                  </Pressable>
+                )}
+                ListEmptyComponent={<Text style={S.empty}>{query ? 'No match.' : 'Nothing here yet. Tap + to add.'}</Text>}
+              />
+              <View style={[S.row, { marginTop: 4, paddingBottom: 10 }]}><Btn label="+ Add" onPress={() => openEditor(newItem('login', ''))} primary /><Btn label="Back up" onPress={exportBackup} /><Btn label="Restore" onPress={importBackup} /></View>
+            </>
+          ) : (
+            <>
+              <Text style={S.stats}>{renewalStats.total === 0
+                ? 'No renewals tracked yet.'
+                : `${renewalStats.expiring} due within ${RENEWAL_WARN_DAYS} days · ${renewalStats.active} active · ${renewalStats.expired} expired${renewalStats.invalid ? ` · ${renewalStats.invalid} incomplete` : ''}`}</Text>
+              <FlatList
+                data={renewals} keyExtractor={(r) => r.itemId}
+                renderItem={({ item }) => (
+                  <Pressable
+                    style={S.card}
+                    onPress={() => { const it = items.find((i) => i.id === item.itemId); if (it) openEditor({ ...it }); }}
+                    onLongPress={() => { const it = items.find((i) => i.id === item.itemId); if (it) delItem(it); }}
+                  >
+                    <View style={S.row}>
+                      <Text style={S.cardTitle}>{item.title}</Text>
+                      <Text style={[S.badge, { color: RENEWAL_TONE[item.status] }]}>{RENEWAL_LABEL[item.status]}</Text>
+                    </View>
+                    <Text style={S.cardSub}>{item.merchant ? `${item.merchant} · ` : ''}{item.provider ? `${item.provider} · ` : ''}{renewalLine(item)}</Text>
+                  </Pressable>
+                )}
+                ListEmptyComponent={<Text style={S.empty}>Add a purchase date and warranty length — Redoubt keeps the countdown and tells you the day cover lapses. Stays encrypted, on this device.</Text>}
+              />
+              <View style={[S.row, { marginTop: 4, paddingBottom: 10 }]}><Btn label="+ Add renewal" onPress={addRenewal} primary /><Btn label="Back up" onPress={exportBackup} /></View>
+            </>
+          )}
         </View>
       )}
 
@@ -417,6 +481,16 @@ function AppScreens() {
             <ScrollView contentContainerStyle={S.pad}>
               <Text style={S.label}>Kind</Text>
               <View style={S.chips}>{KINDS.map((k) => <Pressable key={k.key} onPress={() => setEditor({ ...editor, kind: k.key })} style={[S.chip, editor.kind === k.key && S.chipOn]}><Text style={S.chipText}>{k.label}</Text></Pressable>)}</View>
+              {editor.kind === 'renewal' && (() => {
+                const v = viewRenewal(editor, today);
+                return (
+                  <Text style={[S.note, { color: RENEWAL_TONE[v.status] }]}>
+                    {v.status === 'invalid'
+                      ? `Fill purchased (YYYY-MM-DD) and warrantyMonths (e.g. 12) to get the countdown. Warns ${RENEWAL_WARN_DAYS} days before it lapses.`
+                      : `${RENEWAL_LABEL[v.status]} · ${renewalLine(v)}`}
+                  </Text>
+                );
+              })()}
               <Text style={S.label}>Title</Text>
               <TextInput style={S.input} value={editor.title} onChangeText={(t) => setEditor({ ...editor, title: t })} placeholder="e.g. Email, Wallet seed" placeholderTextColor={C.muted} />
               {Object.entries(editor.fields).map(([k, v]) => (
@@ -464,11 +538,13 @@ function AppScreens() {
               <Text style={S.body}>{`The vault locks the moment the app goes to the background, and after ${IDLE_LOCK_MS / 60000} minutes in the foreground. Decrypted items are never kept across a lock. A strong password generator uses the device's cryptographic random source, entirely offline.`}</Text>
               <Text style={S.h2}>App Store privacy label</Text>
               <Text style={S.body}>Data Not Collected — the shortest label Apple offers.</Text>
+              <Text style={S.h2}>Renewals</Text>
+              <Text style={S.body}>A warranty or renewal is just another item inside the same sealed box: purchase date, cover length, merchant. Redoubt computes the lapse date on this device and warns you {RENEWAL_WARN_DAYS} days ahead. No calendar sync, no server reminder, no notification that leaves the phone.</Text>
               <Text style={S.h2}>Your controls</Text>
               <Text style={S.body}>Lock instantly · delete any item · erase everything · export an encrypted backup that only you can open · restore it as a new box on any device by hand.</Text>
               <Pressable onPress={eraseAll}><Text style={S.danger}>Erase everything on this device</Text></Pressable>
               <Pressable onPress={() => setShowFeedback(true)} style={{ paddingVertical: 10 }}><Text style={S.link}>Send feedback</Text></Pressable>
-              <Text style={S.foot}>v0.4 · Built offline, for offline. Full policy in App Store listing.</Text>
+              <Text style={S.foot}>v0.5 · Built offline, for offline. Full policy in App Store listing.</Text>
             </ScrollView>
           </SafeAreaView>
         </Modal>
@@ -522,6 +598,12 @@ const S = StyleSheet.create({
   cardTitle: { color: C.text, fontSize: 16, fontWeight: '600' },
   cardSub: { color: C.muted, fontSize: 12, marginTop: 4 },
   tag: { color: C.accent, fontSize: 12, fontWeight: '600', marginRight: 10 },
+  tabs: { flexDirection: 'row', gap: 8, paddingHorizontal: 20, paddingTop: 6, paddingBottom: 2 },
+  tab: { flexGrow: 1, alignItems: 'center', paddingVertical: 9, borderRadius: 10, borderWidth: 1, borderColor: C.border, backgroundColor: C.surface },
+  tabOn: { backgroundColor: C.surface2, borderColor: C.accent },
+  tabText: { color: C.muted, fontSize: 14, fontWeight: '600' },
+  tabTextOn: { color: C.text },
+  badge: { fontSize: 11, fontWeight: '700', letterSpacing: 0.6 },
   row: { flexDirection: 'row', flexWrap: 'wrap', gap: 10, alignItems: 'center', paddingHorizontal: 20, marginVertical: 8 },
   btn: { backgroundColor: C.surface2, borderRadius: 12, paddingVertical: 13, paddingHorizontal: 16, flexGrow: 1, alignItems: 'center', borderWidth: 1, borderColor: C.border },
   btnPrimary: { backgroundColor: C.accent, borderColor: C.accent },
